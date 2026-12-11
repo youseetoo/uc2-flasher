@@ -162,6 +162,18 @@ export const BOARDS = {
     description: 'Turns the XIAO ESP32-S3 Sense into a USB webcam.',
     docs: 'https://github.com/openUC2/openUC2_XIAO_Microscope_Webcam',
   },
+  'xiao-s3-microscopy-board': {
+    name: 'XIAO ESP32-S3 Microscopy Board', chip: 'ESP32-S3', category: 'other', source: 'static',
+    manifest: `${STATIC}/xiao-s3-microscopy-board-manifest.json`, image: './IMAGES/xiao.jpg',
+    description: '2× H-bridge motors (UC2 JSON /motor_act), NeoPixel LED array (/ledarr_act), 2× servo, Wi-Fi captive portal. UC2 serial interface at 115200 baud.',
+    docs: 'https://docs.openuc2.com/usage/disc/xiao-microscope/04_2_seeedmicroscopepcb/',
+  },
+  'xiao-c3-microscopy-board': {
+    name: 'XIAO ESP32-C3 Microscopy Board', chip: 'ESP32-C3', category: 'other', source: 'static',
+    manifest: `${STATIC}/xiao-c3-microscopy-board-manifest.json`, image: './IMAGES/xiao.jpg',
+    description: 'Same firmware as the S3 variant, built for XIAO ESP32-C3. No touch buttons.',
+    docs: 'https://docs.openuc2.com/usage/disc/xiao-microscope/04_2_seeedmicroscopepcb/',
+  },
   // ── Legacy (pre-CANopen, not built any more) ────────────────────────────
   'esp32-uc2-standalone-1': {
     name: 'Standalone v1 (2023)', chip: 'ESP32', category: 'legacy', source: 'static', baud: 115200,
