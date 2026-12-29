@@ -7,8 +7,9 @@ COPY server/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # The firmware logic is ImSwitch's canbus package (no ImSwitch imports), taken from GitHub
-# canbus with GitHub-release firmware support (not on master/edge yet); move to edge once merged
-ARG IMSWITCH_REF=a7a09b65f46de2d3459fe49474b0e887261f5df3
+# canbus for serial protocol 3 (feat/protocol-3); move to master once merged. It belongs to the
+# UC2-REST in requirements.txt: raise both together
+ARG IMSWITCH_REF=082e1caeedf67e7ec6b024e8b22bfd4e1d200585
 ADD --keep-git-dir=false https://github.com/openUC2/ImSwitch.git#${IMSWITCH_REF}:imswitch/imcontrol/model/canbus /app/canbus
 
 COPY index.html /app/web/

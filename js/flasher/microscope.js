@@ -9,7 +9,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const STATUS_CLASS = {
   up_to_date: 'text-success', done: 'text-success', success: 'text-success',
-  update_available: 'text-warning', running: 'text-warning', warning: 'text-warning',
+  update_available: 'text-warning', misfit: 'text-warning', running: 'text-warning', warning: 'text-warning',
   failed: 'text-danger', error: 'text-danger', refused: 'text-danger', busy: 'text-danger',
   unreachable: 'text-danger', no_firmware: 'text-danger',
 };
@@ -98,10 +98,10 @@ async function check() {
     : `${devices.length} board(s), source version ${res.server_version ?? '(no version.json)'}, ${res.updates_available} update(s) available`
       + (res.server_reachable ? '' : ' — firmware source not reachable');
   $('mBoards').innerHTML = devices.map((d, i) => `<tr>
-    <td><input type="checkbox" class="form-check-input" data-i="${i}" ${d.update_status === 'update_available' ? 'checked' : ''} aria-label="select"></td>
+    <td><input type="checkbox" class="form-check-input" data-i="${i}" ${['update_available', 'misfit'].includes(d.update_status) ? 'checked' : ''} aria-label="select"></td>
     <td>${esc(d.connection)}</td><td>${esc(d.canId ?? '–')}</td><td>${esc(d.deviceTypeStr)}</td>
     <td class="font-monospace">${esc(d.installed_version ?? '–')}</td><td class="font-monospace">${esc(d.available_version ?? '–')}</td>
-    <td class="${STATUS_CLASS[d.update_status] ?? ''}">${esc(d.update_status)}</td></tr>`).join('');
+    <td class="${STATUS_CLASS[d.update_status] ?? ''}">${esc(d.update_status === 'misfit' ? 'needs new firmware' : d.update_status)}</td></tr>`).join('');
 }
 
 async function update() {
@@ -109,8 +109,11 @@ async function update() {
   if (!picked.length) return show('mUpdateMsg', { status: 'error', message: 'Check boards, then select the ones to update.' });
   const canIds = picked.filter((d) => d.connection === 'can').map((d) => d.canId);
   const master = picked.some((d) => d.connection === 'usb');
-  if (!confirm(`Update ${canIds.length} CAN node(s)${master ? ' and the USB master' : ''}? The boards reboot; motors lose their position.`)) return;
-  show('mUpdateMsg', await api('update', { can_ids: canIds, include_master: master }));
+  // With an old master nobody can ask the boards behind it: it goes first, and those that need it join
+  const only_misfits = picked.some((d) => d.connection === 'usb' && d.update_status === 'misfit');
+  const what = only_misfits ? 'the USB master and all boards behind it that need new firmware' : `${canIds.length} CAN node(s)${master ? ' and the USB master' : ''}`;
+  if (!confirm(`Update ${what}? The boards reboot; motors lose their position.`)) return;
+  show('mUpdateMsg', await api('update', { can_ids: canIds, include_master: master, only_misfits }));
 }
 
 let otaWatch = null;
