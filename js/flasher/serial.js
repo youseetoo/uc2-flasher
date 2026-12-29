@@ -110,8 +110,9 @@ function loseAll(why) {
 }
 
 // Resolves with the reply to cmd, or with end: true with the end of its motion, for which the board has
-// no time limit. Rejects when the board refuses, does not answer or is gone.
-export function request(cmd, { end = false, timeout = 5000, write = send } = {}) {
+// no time limit. Rejects when the board refuses, does not answer or is gone. The board answers one request
+// after the other, and one to a CAN node that is not there takes seconds.
+export function request(cmd, { end = false, timeout = 15000, write = send } = {}) {
   return new Promise((resolve, reject) => {
     const lose = (why) => { settle(cmd.qid); reject(new Error(why)); };
     waiting.set(cmd.qid, { key: end ? 'end' : 'ok', resolve, reject, timer: end ? 0 : setTimeout(lose, timeout, 'the board did not answer') });
