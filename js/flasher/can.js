@@ -2,13 +2,18 @@
 // Configure tab: node ID of the connected board, bus scan via a master, remote node IDs, raw SDO.
 
 import { NODE_PRESETS } from './config.js';
-import { send, onFrame, log } from './serial.js';
+import { send, request, onMessage, log, PROTOCOL } from './serial.js';
 import * as C from './commands.js';
 
 const $ = (id) => document.getElementById(id);
 
 function safe(fn) {
-  return (...a) => { try { return fn(...a); } catch (e) { log(e.message, 'error'); } };
+  return async (...a) => { try { await fn(...a); } catch (e) { log(e.message, 'error'); } };
+}
+
+async function setOwnNode(nodeId) {
+  await request(C.setOwnNodeId(nodeId));
+  log(`Node ID ${nodeId} saved – the board restarts CANopen with it`, 'success');
 }
 
 function renderPresets() {
@@ -20,7 +25,7 @@ function renderPresets() {
     b.dataset.needsConn = '';
     b.innerHTML = `${p.label} <span class="badge bg-light text-dark">${p.id}</span>`;
     b.addEventListener('click', safe(() => {
-      if (p.id === 1 || confirm(`Set the connected board to node ${p.id} (${p.label})?\nOnly do this on a satellite connected via its own USB.`)) send(C.setOwnNodeId(p.id));
+      if (p.id === 1 || confirm(`Set the connected board to node ${p.id} (${p.label})?\nOnly do this on a satellite connected via its own USB.`)) return setOwnNode(p.id);
     }));
     box.appendChild(b);
   }
@@ -34,6 +39,7 @@ function renderScan(reply) {
   for (const n of rows) {
     const tr = document.createElement('tr');
     const cells = [n.canId, n.deviceTypeStr ?? n.deviceType, n.statusStr ?? n.status, n.fwVersion ?? '', n.fwImage ?? '', n.mac ?? ''];
+    if (n.uc2 && n.uc2 !== PROTOCOL) { cells[2] = 'needs new firmware'; tr.className = 'table-warning'; }   // the master moves none of its motors
     cells.forEach((v) => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
     const td = document.createElement('td');
     if (n.deviceTypeStr !== 'master') {
@@ -75,7 +81,7 @@ export function initCan() {
   renderPresets();
 
   $('canRead').addEventListener('click', () => { send(C.canGet()); send(C.stateGet()); });
-  $('setOwnNodeBtn').addEventListener('click', safe(() => send(C.setOwnNodeId(parseInt($('ownNodeId').value, 10)))));
+  $('setOwnNodeBtn').addEventListener('click', safe(() => setOwnNode(parseInt($('ownNodeId').value, 10))));
   $('scanBtn').addEventListener('click', () => send(C.canScan($('probeRange').checked)));
   $('remoteIdBtn').addEventListener('click', safe(() =>
     send(C.setRemoteNodeId(parseInt($('remoteTarget').value, 10), parseInt($('remoteNew').value, 10)))));
@@ -86,7 +92,7 @@ export function initCan() {
   $('maApplyBtn').addEventListener('click', safe(async () => {
     const cmds = C.multiAxisRoutes(parseInt($('maNode').value, 10),
       parseInt($('maMotorBase').value, 10), parseInt($('maLaserBase').value, 10));
-    for (const c of cmds) { await send(c); await new Promise((r) => setTimeout(r, 120)); }
+    for (const c of cmds) await request(c);
   }));
   $('rtResetBtn').addEventListener('click', () =>
     confirm('Forget all saved routes and restore the build defaults?') && send(C.routeReset()));
@@ -95,8 +101,8 @@ export function initCan() {
     const node = role === 2 ? parseInt($('roleNode').value, 10) : (role === 1 ? 1 : undefined);
     const label = ['standalone', 'master', `satellite (node ${node})`][role];
     if (!confirm(`Make the connected board a ${label} and reboot it?`)) return;
-    await send(C.setRole(role, node));
-    setTimeout(() => send(C.restart()), 400);
+    await request(C.setRole(role, node));
+    await send(C.restart());
   }));
   $('sdoBtn').addEventListener('click', safe(() => {
     const op = $('sdoOp').value;
@@ -104,14 +110,12 @@ export function initCan() {
       parseInt($('sdoSub').value, 10), $('sdoType').value, op, parseInt($('sdoValue').value, 10)));
   }));
 
-  onFrame((m) => {
+  onMessage((m) => {
     if (m.nmtStateStr !== undefined) {   // /can_get
-      $('ownInfo').textContent = `node ${m.nodeId} · role ${['standalone', 'master', 'slave'][m.canRole] ?? m.canRole} · ${m.nmtStateStr} · bus ${m.bus?.state ?? '?'}`;
+      $('ownInfo').textContent = `node ${m.nodeId} · role ${['standalone', 'master', 'satellite'][m.canRole] ?? m.canRole} · ${m.nmtStateStr} · bus ${m.bus?.state ?? '?'}`;
     }
-    if (m.state?.pindef) $('ownPindef').textContent = `${m.state.pindef} · ${m.state.identifier_version ?? ''}`;
+    if (m.uc2) $('ownPindef').textContent = `${m.board} · ${m.firmware}`;   // /state_get
     if (Array.isArray(m.scan)) renderScan(m);
-    if (Array.isArray(m) && (m.length === 0 || m[0].type)) renderRoutes(m);   // /route_get, /route_set
-    if (m.msg && /reboot/.test(m.msg)) log(m.msg, 'info');
-    if (m.status === 'saved') log(`Node ID ${m.nodeId} saved – the board restarts CANopen with the new ID`, 'success');
+    if (Array.isArray(m.routes)) renderRoutes(m.routes);   // /route_get, /route_set
   });
 }

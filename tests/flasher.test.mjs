@@ -1,36 +1,110 @@
 // Run: node --test tests/flasher.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFrameParser } from '../js/flasher/serial.js';
+import * as serial from '../js/flasher/serial.js';
 import { parsePartitionTable } from '../js/flasher/erase.js';
 import * as C from '../js/flasher/commands.js';
 import * as S from '../js/flasher/scan.js';
 import * as G from '../js/flasher/galvo.js';
 
-test('frame parser: NUL terminators, log lines, chunk boundaries', () => {
-  const frames = [], logs = [];
-  const push = createFrameParser((o, raw) => frames.push(o ?? raw), (l) => logs.push(l));
-  const stream = '[I] boot {noise\n++\n{"steppers":[{"stepperid":1,"isDone":0}],"qid":2}\n--\n\0'
-    + "++{'b':0}--\n" + '++\n{"qid":2,"state":"done"}\n--\n\0';
+const noQid = ({ qid, ...cmd }) => { assert.ok(Number.isInteger(qid) && qid < 2 ** 31); return cmd; };
+
+test('line parser: messages, log lines, chunk boundaries', () => {
+  const messages = [], logs = [];
+  const push = serial.createLineParser((m) => messages.push(m), (l) => logs.push(l));
+  const stream = '[I] boot {noise\r\n{"event":"start"}\n{"qid":2,"ok":1}\n{"qid":2,"end":"reached","steppers":[]}\n'
+    + '\0{"qid":3,"o\n++\n{"state":{"pindef":"UC2_3"},"qid":4}\n--\n\0';
   for (let i = 0; i < stream.length; i += 7) push(stream.slice(i, i + 7));   // arbitrary chunking
-  assert.deepEqual(frames, [{ steppers: [{ stepperid: 1, isDone: 0 }], qid: 2 }, { qid: 2, state: 'done' }]);
-  assert.deepEqual(logs, ['[I] boot {noise', "++{'b':0}--"]);
+  assert.deepEqual(messages, [{ event: 'start' }, { qid: 2, ok: 1 }, { qid: 2, end: 'reached', steppers: [] }]);
+  assert.deepEqual(logs, ['[I] boot {noise', '{"qid":3,"o', '++', '{"state":{"pindef":"UC2_3"},"qid":4}', '--']);
 });
 
-test('commands use current firmware keys', () => {
-  const m = C.motorMove(1, 1000, { speed: 5000, acceleration: 100000 });
-  assert.equal(m.task, '/motor_act');
-  assert.deepEqual(m.motor.steppers[0], { stepperid: 1, position: 1000, speed: 5000, isabs: 0, acceleration: 100000 });
-  assert.ok(!('accel' in m.motor.steppers[0]) && !('isaccel' in m.motor.steppers[0]));
+test('a board with other firmware is named', () => {
+  assert.equal(serial.problemWith({ uc2: 3, firmware: 'v3' }), '');
+  assert.match(serial.problemWith({ uc2: 1 }), /too old .* Flash a newer one/);
+  assert.match(serial.problemWith({ firmware: 'v1.9' }), /\(v1\.9\) is too old/);
+  assert.match(serial.problemWith({ uc2: 4, firmware: 'v4' }), /newer than this page/);
+  assert.match(serial.problemWith(null), /does not answer/);
+});
+
+// serial.js with a board on a WebSerial port. answer(request) returns the lines the board sends.
+async function plugIn(answer) {
+  const elements = {}, got = [];
+  let toPage;
+  globalThis.document = {
+    getElementById: (id) => (id === 'consoleOutput' ? null : elements[id] ??= { hidden: false, classList: { toggle: (_, on) => { elements[id].hidden = on; } } }),
+    querySelectorAll: () => [],
+  };
+  const text = new TextDecoder();
+  const port = {
+    open: async () => {}, close: async () => {},
+    readable: new ReadableStream({ start(c) { toPage = (line) => c.enqueue(new TextEncoder().encode(`${typeof line === 'string' ? line : JSON.stringify(line)}\n`)); } }),
+    writable: new WritableStream({ write(chunk) {
+      for (const line of text.decode(chunk).split('\n').filter(Boolean)) {
+        const cmd = JSON.parse(line);
+        got.push(cmd);
+        answer(cmd).forEach(toPage);
+      }
+    } }),
+  };
+  Object.defineProperty(globalThis, 'navigator', { value: { serial: { requestPort: async () => port } }, configurable: true });
+  await serial.connect(115200);
+  return { got, toPage, notice: elements.firmwareNotice };
+}
+
+test('a board with protocol 3: reply, refusal, end, restart', async () => {
+  const { got, toPage, notice } = await plugIn((cmd) => {
+    if (cmd.task === '/state_get') return [{ qid: cmd.qid, ok: 1, uc2: 3, board: 'UC2_3', firmware: 'v3' }];
+    if (cmd.task === '/laser_act') return [{ qid: cmd.qid, ok: 0, error: 'unreachable', message: 'node 20 does not answer' }];
+    if (cmd.motor?.steppers[0].position === 5) return [{ qid: cmd.qid, ok: 1 }, { event: 'cam', frame: 0 }, { qid: cmd.qid, end: 'limit', steppers: [{ stepperid: 1, position: 4, end: 'limit' }] }];
+    return [{ qid: cmd.qid, ok: 1 }];
+  });
+  assert.ok(serial.isReady());
+  assert.equal(notice.hidden, true);
+  assert.equal((await serial.request(C.motorMove({ 1: 5 }))).ok, 1);
+  assert.equal((await serial.request(C.motorMove({ 1: 5 }), { end: true })).end, 'limit');
+  await assert.rejects(serial.request(C.laser(1, 9)), /node 20 does not answer \(unreachable\)/);
+  const jog = serial.request(C.motorJog(1, 100), { end: true });
+  setTimeout(toPage, 10, { event: 'start' });
+  await assert.rejects(jog, /started again/);
+  assert.ok(await serial.send('{"task":"/can_get"}'));     // the console adds a qid
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(got.at(-1).qid > 1e9);
+  assert.equal(new Set(got.map((c) => c.qid)).size, got.length);
+  await serial.disconnect();
+  assert.ok(!serial.isConnected());
+});
+
+test('a board with old firmware gets no command from the tabs', async () => {
+  const { got, notice } = await plugIn((cmd) => ['++', { state: { pindef: 'UC2_3' }, qid: cmd.qid }, '--']);
+  assert.ok(serial.isConnected() && !serial.isReady());
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /too old/);
+  const before = got.length;
+  assert.equal(await serial.send(C.motorMove({ 1: 1000 })), false);
+  await assert.rejects(serial.request(C.motorGet()), /too old/);
+  assert.equal(got.length, before);
+  assert.ok(await serial.send('{"task":"/state_get","qid":7}'));      // typed into the console: goes out
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(got.at(-1), { qid: 7, task: '/state_get' });
+  await serial.disconnect();
+});
+
+test('commands use the keys of protocol 3', () => {
+  assert.deepEqual(noQid(C.motorMove({ 1: 1000, 2: 0 }, { speed: 5000, acceleration: 100000 })), { task: '/motor_act', motor: { steppers: [
+    { stepperid: 1, position: 1000, speed: 5000, acceleration: 100000 }, { stepperid: 2, position: 0, speed: 5000, acceleration: 100000 }] } });
+  assert.deepEqual(C.motorMove({ 1: 1 }).motor.steppers[0], { stepperid: 1, position: 1, speed: 20000 });
   assert.deepEqual(C.motorStop(2).motor.steppers[0], { stepperid: 2, isStop: 1 });
-  assert.equal(C.home(1, { hardhome: true }).home.steppers[0].hardhome, 1);
+  assert.deepEqual(C.home(1).home.steppers[0], { stepperid: 1, timeout: 20000, speed: 15000, direction: -1 });
+  assert.deepEqual(C.home(1, { hardhome: true, endstoppolarity: 0, offset: 50, direction: 1 }).home.steppers[0],
+    { stepperid: 1, timeout: 20000, speed: 15000, direction: 1, endstoppolarity: 0, endoffset: -50, hardhome: 1 });   // away from the switch
   assert.deepEqual(C.ledFill(1, 2, 3).led, { action: 'fill', r: 1, g: 2, b: 3 });
-  assert.deepEqual(C.setRemoteNodeId(11, 12), { task: '/can_act', setRemoteNodeId: 12, target: 11 });
-  assert.deepEqual(C.tmcSet(1, { msteps: 16, rms_current: 0 }), { task: '/tmc_act', axis: 1, msteps: 16 });
+  assert.deepEqual(noQid(C.setRemoteNodeId(11, 12)), { task: '/can_act', setRemoteNodeId: 12, target: 11 });
+  assert.deepEqual(noQid(C.tmcSet(1, { msteps: 16, rms_current: 0 })), { task: '/tmc_act', axis: 1, msteps: 16 });
+  assert.equal(C.canScan(false).probeRange, false);        // left out it means true
   assert.equal(C.sdo(11, C.parseIndex('0x2001'), 2, 'i32').sdo.index, 8193);
   assert.throws(() => C.setOwnNodeId(0));
   assert.throws(() => C.setOwnNodeId(128));
-  assert.ok(!C.toLine(m).includes('\n'));
 });
 
 test('partition table parser finds NVS', () => {
@@ -52,9 +126,9 @@ test('partition table parser finds NVS', () => {
 });
 
 test('route builders: v4 satellite preset and validation', () => {
-  assert.deepEqual(C.routeSet('MOTOR', 4, 'REMOTE', 14, 0, true),
+  assert.deepEqual(noQid(C.routeSet('MOTOR', 4, 'REMOTE', 14, 0, true)),
     { task: '/route_set', type: 'MOTOR', id: 4, where: 'REMOTE', nodeId: 14, subAxis: 0, persist: 1 });
-  assert.deepEqual(C.routeSet('LASER', 1, 'LOCAL'), { task: '/route_set', type: 'LASER', id: 1, where: 'LOCAL' });
+  assert.deepEqual(noQid(C.routeSet('LASER', 1, 'LOCAL')), { task: '/route_set', type: 'LASER', id: 1, where: 'LOCAL' });
   const pre = C.multiAxisRoutes(14);
   assert.equal(pre.length, 7);
   assert.deepEqual(pre.map((c) => [c.type, c.id, c.subAxis]), [
@@ -64,8 +138,8 @@ test('route builders: v4 satellite preset and validation', () => {
   assert.throws(() => C.routeSet('MOTOR', 4, 'REMOTE', 14, 4));    // subAxis 0-3
   assert.throws(() => C.routeSet('MOTOR', 4, 'REMOTE', 200, 0));   // node 1-127
   assert.throws(() => C.routeSet('PUMP', 0, 'LOCAL'));
-  assert.deepEqual(C.routeReset(), { task: '/route_set', reset: 1 });
-  assert.deepEqual(C.setRole(2, 14), { task: '/config_set', canRole: 2, canNodeId: 14 });
+  assert.deepEqual(noQid(C.routeReset()), { task: '/route_set', reset: 1 });
+  assert.deepEqual(noQid(C.setRole(2, 14)), { task: '/config_set', canRole: 2, canNodeId: 14 });
 });
 
 test('scan plan: centred snake grid, swapped field of view, orientation', () => {
@@ -84,7 +158,6 @@ test('galvo commands: bool bidirectional, qid on acts, range checks', () => {
   assert.equal(scan.task, '/galvo_act');
   assert.equal(scan.config.bidirectional, true);   // the board's local parser only accepts a JSON bool
   assert.equal(scan.config.nx, 256);
-  assert.ok(Number.isInteger(scan.qid));
   assert.equal(C.galvoStop().stop, true);
   assert.deepEqual(C.galvoGoto(2048, 0).galvo, { x: 2048, y: 0 });
   assert.throws(() => C.galvoGoto(4096, 0));
@@ -96,8 +169,7 @@ test('galvo commands: bool bidirectional, qid on acts, range checks', () => {
   assert.throws(() => C.galvoPoints(Array(257).fill({ x: 0, y: 0, dwell_us: 1 })));
   assert.throws(() => C.galvoPoints([{ x: 0, y: 0, dwell_us: 1 }], 'MAYBE'));
   assert.equal(C.galvoTrigger('LOW').laser_trigger, 'LOW');
-  assert.equal(C.galvoGet().task, '/galvo_get');
-  assert.ok(!C.toLine(scan).includes('\n'));
+  assert.deepEqual(noQid(C.galvoGet()), { task: '/galvo_get' });
 });
 
 test('galvo line profile matches the firmware layout', () => {

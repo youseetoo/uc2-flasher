@@ -218,8 +218,6 @@ const ps = (dac) => pn(dac).toFixed(1);
 
 let mode = 'raster';                  // 'raster' | 'points'
 let points = [];                      // [{x, y, dwell_us}]
-let lastQid = 0;
-let reading = false;                  // waiting for a status reply to fill the form from the board
 let drag = null;                      // {mode, start, area} while the rectangle is dragged
 
 function readCfg() {
@@ -404,23 +402,6 @@ function showStatus(m) {
   $('galvoChips').replaceChildren(...out);
 }
 
-// Replies are matched by shape: a local board answers /galvo_act with {success: true|false, message|error},
-// one behind a CAN master with {return: 0|1, qid}; /galvo_get returns the status.
-function onFrame(m) {
-  if ('running' in m && ('current_frame' in m || 'scanActive' in m || 'scan_mode' in m)) {
-    showStatus(m);
-    if (reading) {
-      reading = false;
-      if (m.config) { writeCfg(m.config); render(); persist(); msg('Config read from the board.', true); }
-      else msg('This board returned status only (galvo behind a CAN master): no config to read.', false);
-    }
-  } else if (m.success === true || m.success === false) {
-    msg(m.message || m.error || (m.success ? 'OK' : 'The board refused the command'), m.success);
-  } else if ('return' in m && m.qid === lastQid) {
-    msg(m.return ? 'Sent.' : (m.error || 'The board did not confirm the command (no route to a galvo, or the satellite did not answer)'), !!m.return);
-  }
-}
-
 // ── Settings (per browser) ───────────────────────────────────────────────
 const fields = () => document.querySelectorAll('#galvo-pane [id^="galvo_"]:not([data-derived])');
 
@@ -467,10 +448,9 @@ export function initGalvo() {
   };
   // Sends a /galvo_act and, a moment later, asks for the status so the chips follow
   const send = async (cmd) => {
-    lastQid = cmd.qid;
-    const ok = await serial.send(cmd);
-    if (ok) setTimeout(() => serial.send(C.galvoGet()), 400);
-    return ok;
+    await serial.request(cmd);
+    msg('Sent.', true);
+    setTimeout(() => serial.send(C.galvoGet()), 400);
   };
 
   $('galvoStart').addEventListener('click', run(async () => {
@@ -480,8 +460,12 @@ export function initGalvo() {
     return send(C.galvoScan(c));
   }));
   $('galvoStop').addEventListener('click', run(() => send(C.galvoStop())));
-  $('galvoRefresh').addEventListener('click', run(() => serial.send(C.galvoGet())));
-  $('galvoRead').addEventListener('click', run(async () => { reading = true; if (!(await serial.send(C.galvoGet()))) reading = false; }));
+  $('galvoRefresh').addEventListener('click', run(() => serial.request(C.galvoGet())));
+  $('galvoRead').addEventListener('click', run(async () => {
+    const { config } = await serial.request(C.galvoGet());
+    if (!config) throw new Error('The galvo is behind a CAN master, which returns its status only: no config to read.');
+    writeCfg(config); render(); persist(); msg('Config read from the board.', true);
+  }));
   $('galvoPark').addEventListener('click', run(() => { const p = park(); return send(C.galvoGoto(p.x, p.y)); }));
   $('galvoCenter').addEventListener('click', run(() => { $('galvo_park_x').value = 2048; $('galvo_park_y').value = 2048; render(); persist(); return send(C.galvoGoto(2048, 2048)); }));
   $('galvoTriggerSet').addEventListener('click', run(() => send(C.galvoTrigger($('galvo_trigger').value))));
@@ -580,6 +564,6 @@ export function initGalvo() {
     await send(C.galvoGoto(x, y));
   })());
 
-  serial.onFrame(onFrame);
+  serial.onMessage((m) => { if ('running' in m) showStatus(m); });   // /galvo_get
   render();
 }
