@@ -13,6 +13,10 @@ Every firmware can be flashed. The **Test**, **Scan**, **Galvo** and **Configure
 `/state_get`). After connecting, the page asks the board; one with older firmware gets no command from these tabs, and
 the page says that it needs newer firmware first.
 
+**Older firmware** (answers between `++` and `--`): the last page for it stays online at
+[youseetoo.github.io/uc2-flasher/v2](https://youseetoo.github.io/uc2-flasher/v2/) (`pages.yml` publishes it from commit `d09c698`), and as the
+container `ghcr.io/youseetoo/uc2-flasher:sha-d09c698`.
+
 The page detects the server (`api/rx`) and switches to server mode by itself. Server mode adds:
 
 - **Install** in the Flash tab writes `esp32_<env>[_merged].bin` with esptool on the microscope, from

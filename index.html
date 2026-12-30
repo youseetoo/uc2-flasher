@@ -51,7 +51,10 @@
         <i class="bi bi-exclamation-triangle"></i> This browser has no WebSerial. Use Chrome, Edge or Opera on a desktop.
       </div>
       <div id="imswitchWarning" class="alert alert-danger hidden"></div>
-      <div id="firmwareNotice" class="alert alert-warning hidden" role="alert"></div>
+      <div id="firmwareNotice" class="alert alert-warning hidden" role="alert">
+        <span id="firmwareNoticeText"></span>
+        There is also a <a href="https://youseetoo.github.io/uc2-flasher/v2/" class="alert-link">page for older firmware</a>.
+      </div>
       <div id="postFlashBanner" class="alert alert-success alert-dismissible hidden">
         <i class="bi bi-check-circle-fill"></i> <strong>Flashed.</strong> Click <em>Connect</em> to test the board or set its CAN node ID.
         <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
@@ -737,7 +740,7 @@
               </ul>
               <h5>Serial protocol</h5>
               <p>One JSON object per line, e.g. <code>{"task":"/state_get","qid":1}</code>. The board answers each with one line with <code>ok</code>, and says with <code>end</code> how a motion has ended. Lines that are no JSON are log output.
-                The tabs Test, Scan, Galvo and Configure CAN need firmware with serial protocol 3 (<code>"uc2":3</code> in the answer). Older firmware frames its answers with <code>++</code> and <code>--</code>; flash a newer one first.
+                The tabs Test, Scan, Galvo and Configure CAN need firmware with serial protocol 3 (<code>"uc2":3</code> in the answer). Older firmware frames its answers with <code>++</code> and <code>--</code>; flash a newer one, or use the <a href="https://youseetoo.github.io/uc2-flasher/v2/">page for older firmware</a>.
                 Reference: <a href="https://docs.openuc2.com/dev/sw/interface/reference/serial-protocol" target="_blank">serial protocol</a> ·
                 <a href="https://docs.openuc2.com/dev/sw/interface/reference/serial-commands" target="_blank">serial commands</a> ·
                 <a href="https://docs.openuc2.com/dev/sw/interface/reference/boards-and-node-ids" target="_blank">boards &amp; node IDs</a> ·

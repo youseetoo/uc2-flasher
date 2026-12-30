@@ -49,7 +49,7 @@ async function plugIn(answer) {
   };
   Object.defineProperty(globalThis, 'navigator', { value: { serial: { requestPort: async () => port } }, configurable: true });
   await serial.connect(115200);
-  return { got, toPage, notice: elements.firmwareNotice };
+  return { got, toPage, notice: elements.firmwareNotice, noticeText: elements.firmwareNoticeText };
 }
 
 test('a board with protocol 3: reply, refusal, end, restart', async () => {
@@ -76,10 +76,10 @@ test('a board with protocol 3: reply, refusal, end, restart', async () => {
 });
 
 test('a board with old firmware gets no command from the tabs', async () => {
-  const { got, notice } = await plugIn((cmd) => ['++', { state: { pindef: 'UC2_3' }, qid: cmd.qid }, '--']);
+  const { got, notice, noticeText } = await plugIn((cmd) => ['++', { state: { pindef: 'UC2_3' }, qid: cmd.qid }, '--']);
   assert.ok(serial.isConnected() && !serial.isReady());
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /too old/);
+  assert.match(noticeText.textContent, /too old/);
   const before = got.length;
   assert.equal(await serial.send(C.motorMove({ 1: 1000 })), false);
   await assert.rejects(serial.request(C.motorGet()), /too old/);

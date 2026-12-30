@@ -145,9 +145,8 @@ async function identify() {
 function setProblem(text, badge) {
   problem = text;
   updateStatus(badge);
-  const el = document.getElementById('firmwareNotice');
-  el.textContent = text;
-  el.classList.toggle('hidden', !text || badge === 'Connecting…');
+  document.getElementById('firmwareNoticeText').textContent = text;
+  document.getElementById('firmwareNotice').classList.toggle('hidden', !text || badge === 'Connecting…');
 }
 
 // port: the server's serial port (server mode only)

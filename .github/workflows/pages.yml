@@ -24,12 +24,16 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # for the page of v2/
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - run: node --test tests/flasher.test.mjs
       - name: Collect the page (no server code)
         run: mkdir _site && cp -R index.html css js IMAGES _site/
+      - name: The last page for firmware before serial protocol 3, at /uc2-flasher/v2/
+        run: mkdir _site/v2 && git archive d09c698 index.html css js IMAGES | tar -x -C _site/v2
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
