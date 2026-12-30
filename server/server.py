@@ -72,9 +72,9 @@ RX = collections.deque(maxlen=2000)
 _rx_seq = [0]
 
 
-def _on_rx(raw: bytes):
+def _on_rx(line: str):
     _rx_seq[0] += 1
-    RX.append((_rx_seq[0], raw.decode("utf-8", "replace").rstrip("\r\n")))
+    RX.append((_rx_seq[0], line))
 
 
 class Link:
@@ -82,27 +82,36 @@ class Link:
     needs it: esptool releases it and restores it after flashing."""
 
     def __init__(self):
-        self.esp, self.port, self.baud = None, None, None
+        self.esp = None        # the uc2rest client, None without a board that fits
+        self.port, self.baud = None, None
+        self.misfit = None     # what a board says about itself whose firmware does not fit
+        self.session = 0       # counts the connections, so that the page asks again who is there
         self._was_connected = False
 
+    @property
+    def has_board(self):
+        return self.esp is not None or self.misfit is not None
+
     def connect(self, port, baud=None):
+        """Raises uc2rest.NoAnswer. A board whose firmware does not fit stays "connected": this is
+        how it gets a new one."""
         self.disconnect()
-        kwargs = {"baudrate": int(baud)} if baud else {}
-        self.esp = uc2rest.UC2Client(serialport=port, logger=log, **kwargs)
-        self.esp.serial.setReadCallback(_on_rx)
         self.port, self.baud = port, baud
-        return bool(self.esp.serial.is_connected)
+        self.session += 1
+        try:
+            self.esp = uc2rest.UC2Client(port, int(baud or 115200))
+            self.esp.serial.setReadCallback(_on_rx)
+        except uc2rest.FirmwareMismatch as e:
+            log.warning(str(e))
+            self.misfit = e.info
 
     def disconnect(self):
         if self.esp is not None:
-            try:
-                self.esp.serial.closeSerial()
-            except Exception as e:
-                log.warning(f"Closing {self.port} failed (non-fatal): {e}")
-        self.esp = None
+            self.esp.close()
+        self.esp = self.misfit = None
 
     def release(self):
-        self._was_connected = self.esp is not None
+        self._was_connected = self.has_board
         self.disconnect()
 
     def restore(self):
@@ -110,20 +119,15 @@ class Link:
             self.connect(self.port, self.baud)
 
     def current_port(self):
-        return self.port if self.esp is not None else None
+        return self.port if self.has_board else None
 
     def info(self) -> dict:
-        """Identity of the connected board (ImSwitch's UC2ConfigManager.getFirmwareInfo)."""
-        if self.esp is None:
+        """Identity of the connected board (canbus.board_identity)."""
+        if not self.has_board:
             return {"connected": False}
-        info = {}
-        try:
-            info = self.esp.state.get_firmware_info(timeout=2) or {}
-        except Exception as e:
-            log.debug(f"get_firmware_info failed: {e}")
-        info["connected"] = bool(self.esp.serial.is_connected)
-        info["serialport"] = self.port
-        return info
+        said = self.misfit if self.esp is None else self.esp.serial.info
+        return {**canbus.board_identity(said), "connected": self.esp is not None and self.esp.is_connected,
+                "serialport": self.port}
 
 
 link = Link()
@@ -131,7 +135,7 @@ net = canbus.CanNetwork(
     client=lambda: link.esp, firmware_url=FIRMWARE_URL, firmware_release=FIRMWARE_RELEASE,
     cache_dir=Path(tempfile.gettempdir()) / "uc2_ota_firmware_cache", link=link,
     hooks=canbus.UpdateHooks(usb_info=link.info, blockers=lambda: imswitch_blockers()),
-    logger=log)
+    logger=log, protocol=uc2rest.PROTOCOL)
 
 
 def imswitch_blockers() -> list:
@@ -174,14 +178,10 @@ def connect(port, baud=None, force=False):
         return {"status": "refused", "reasons": reasons}
     RX.clear()
     try:
-        ok = link.connect(port, baud)
-    except Exception as e:
-        link.disconnect()
-        return {"status": "error", "message": f"Could not connect to {port}: {e}"}
-    if not ok:
-        link.disconnect()
-        return {"status": "error", "message": f"No UC2 board answered on {port}."}
-    return {"status": "success", **link.info()}
+        link.connect(port, baud)
+    except uc2rest.UC2Error as e:
+        return {"status": "error", "message": str(e)}
+    return {"status": "success", "session": link.session, **link.info()}
 
 
 def disconnect():
@@ -284,7 +284,7 @@ def recommend(port=""):
     """Which image fits the board on *port* (the connected one: over the link)."""
     if not port or port == link.current_port():
         identity = link.info()
-        if not identity.get("connected"):
+        if not link.has_board:
             return {"status": "error", "message": "No board connected — pick a port to probe."}
         if identity.get("isMaster") and not identity.get("canId"):
             identity["canId"] = 1
@@ -308,23 +308,25 @@ def probe(port):
 def serial_send(line):
     """One JSON line to the board, unchanged; the replies arrive through rx."""
     if link.esp is None:
-        return {"status": "error", "message": "not connected"}
+        return {"status": "error", "message": "The firmware of this board is too old: update it first."
+                if link.misfit else "not connected"}
     if net.guard.busy_reasons():
         return {"status": "busy", "message": net.guard.busy_reasons()[0]}
     serial = link.esp.serial
-    serial._write(serial.serialdevice, line.strip() + "\n")  # what uc2rest sends, no qid added
+    with serial._writing:  # uc2rest would put its own qid in; the page counts its own, from 1e9 on
+        serial.serialdevice.write(line.strip().encode() + b"\n")
     return {"status": "success"}
 
 
 def rx(since=0):
     since = int(since)
-    return {"connected": link.esp is not None, "port": link.current_port(),
+    return {"connected": link.has_board, "session": link.session, "port": link.current_port(),
             "lines": [{"seq": s, "line": line} for s, line in list(RX) if s > since]}
 
 
 def status(since=0):
     since = int(since)
-    return {"link": {"port": link.current_port(), "connected": link.esp is not None},
+    return {"link": {"port": link.current_port(), "connected": link.has_board},
             "usb": net.usb.status, "ota": dict(net.ota.status), "update": net.updater.state,
             "log": [{"seq": s, "line": line} for s, line in list(LOG) if s > since]}
 
@@ -347,9 +349,9 @@ API = {
     "clear_cache": net.server.clear_cache,
     # all boards
     "check": lambda probe_range=False: net.updater.check(probe_range=bool(probe_range)),
-    "update": lambda can_ids=None, include_master=False: net.updater.start(
+    "update": lambda can_ids=None, include_master=False, only_misfits=False: net.updater.start(
         can_ids=[int(i) for i in can_ids] if can_ids is not None else None,
-        include_master=bool(include_master)),
+        include_master=bool(include_master), only_misfits=bool(only_misfits)),
     "update_cancel": net.updater.cancel,
     # CAN
     "scan": lambda probe_range=False: net.bus.scan(probe_range=bool(probe_range)),

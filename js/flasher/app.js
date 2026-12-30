@@ -275,13 +275,13 @@ function setupConsole() {
   const examples = {
     'Board info': C.stateGet(), 'Positions': C.motorGet(), 'Modules': C.modulesGet(),
     'CAN status': C.canGet(), 'CAN scan': C.canScan(), 'Routing table': C.routeGet(),
-    'Move X +1000': C.motorMove(1, 1000), 'LED white': C.ledFill(255, 255, 255),
+    'Move X to 1000': C.motorMove({ 1: 1000 }), 'Stop X': C.motorStop(1), 'LED white': C.ledFill(255, 255, 255),
     'Galvo status': C.galvoGet(), 'Galvo stop': C.galvoStop(),
   };
   const ex = $('commandExamples');
   for (const [label, cmd] of Object.entries(examples)) {
     const o = document.createElement('option');
-    o.value = C.toLine(cmd); o.textContent = label;
+    o.value = JSON.stringify({ ...cmd, qid: undefined }); o.textContent = label;   // it gets a new one when it is sent
     ex.appendChild(o);
   }
   ex.addEventListener('change', () => { $('customCommand').value = ex.value; ex.selectedIndex = 0; });

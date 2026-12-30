@@ -51,6 +51,10 @@
         <i class="bi bi-exclamation-triangle"></i> This browser has no WebSerial. Use Chrome, Edge or Opera on a desktop.
       </div>
       <div id="imswitchWarning" class="alert alert-danger hidden"></div>
+      <div id="firmwareNotice" class="alert alert-warning hidden" role="alert">
+        <span id="firmwareNoticeText"></span>
+        There is also a <a href="https://youseetoo.github.io/uc2-flasher/v2/" class="alert-link">page for older firmware</a>.
+      </div>
       <div id="postFlashBanner" class="alert alert-success alert-dismissible hidden">
         <i class="bi bi-check-circle-fill"></i> <strong>Flashed.</strong> Click <em>Connect</em> to test the board or set its CAN node ID.
         <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
@@ -182,7 +186,7 @@
                 <div class="card-header"><h5 class="mb-0"><i class="bi bi-arrow-repeat"></i> All boards — check and update</h5></div>
                 <div class="card-body">
                   <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
-                    <button class="btn btn-sm btn-primary" id="mCheck" data-needs-conn>Check boards</button>
+                    <button class="btn btn-sm btn-primary" id="mCheck" data-needs-port>Check boards</button>
                     <div class="form-check small"><input class="form-check-input" type="checkbox" id="mProbeRange" /><label class="form-check-label" for="mProbeRange">probe ids 1–127 (unrouted boards)</label></div>
                   </div>
                   <div class="small mb-2" id="mCheckMsg">Connect to the CAN master (HAT) first.</div>
@@ -272,7 +276,7 @@
                         <select class="form-select form-select-sm" id="homeDirection"><option value="-1">−1</option><option value="1">+1</option></select></div>
                       <div class="col-4"><label class="form-label mb-0" for="homePolarity">Endstop</label>
                         <select class="form-select form-select-sm" id="homePolarity"><option value="-1">keep configured</option><option value="0">normally open</option><option value="1">normally closed</option></select></div>
-                      <div class="col-4"><label class="form-label mb-0" for="homeRelease">Release steps (CAN axes)</label><input type="number" class="form-control form-control-sm" id="homeRelease" value="0" /></div>
+                      <div class="col-4"><label class="form-label mb-0" for="homeOffset">Steps off the switch</label><input type="number" class="form-control form-control-sm" id="homeOffset" value="0" min="0" /></div>
                       <div class="col-4 d-flex align-items-end"><div class="form-check"><input class="form-check-input" type="checkbox" id="homeHard" /><label class="form-check-label" for="homeHard">Hard homing</label></div></div>
                     </div>
                   </details>
@@ -398,7 +402,7 @@
                       <button class="btn btn-sm btn-outline-success" data-needs-conn data-scan-jog="X+">X+</button>
                       <button class="btn btn-sm btn-outline-success" data-needs-conn data-scan-jog="Y-">Y−</button>
                       <button class="btn btn-sm btn-outline-success" data-needs-conn data-scan-jog="Y+">Y+</button>
-                      <span class="font-monospace ms-1" id="scanPos">X 0.0 µm · Y 0.0 µm</span>
+                      <span class="font-monospace ms-1" id="scanPos"></span>
                     </div>
 
                     <h6 class="mt-3 mb-1">Grid, centred on the current position</h6>
@@ -604,7 +608,7 @@
                 <div class="card-body">
                   <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
                     <button class="btn btn-sm btn-primary" id="scanBtn" data-needs-conn><i class="bi bi-radar"></i> Scan</button>
-                    <div class="form-check"><input class="form-check-input" type="checkbox" id="probeRange" /><label class="form-check-label small" for="probeRange">probe all IDs (slow)</label></div>
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="probeRange" checked /><label class="form-check-label small" for="probeRange">also boards without a route</label></div>
                   </div>
                   <div class="table-responsive">
                     <table class="table table-sm small" id="scanTable">
@@ -735,8 +739,10 @@
                 <li><strong>Unplugged during flashing:</strong> reconnect and flash again.</li>
               </ul>
               <h5>Serial protocol</h5>
-              <p>One compact JSON object per line, e.g. <code>{"task":"/state_get","qid":1}</code>. Replies are framed by <code>++</code> / <code>--</code>; everything else is log output.
-                Reference: <a href="https://docs.openuc2.com/dev/sw/interface/reference/serial-commands" target="_blank">serial commands</a> ·
+              <p>One JSON object per line, e.g. <code>{"task":"/state_get","qid":1}</code>. The board answers each with one line with <code>ok</code>, and says with <code>end</code> how a motion has ended. Lines that are no JSON are log output.
+                The tabs Test, Scan, Galvo and Configure CAN need firmware with serial protocol 3 (<code>"uc2":3</code> in the answer). Older firmware frames its answers with <code>++</code> and <code>--</code>; flash a newer one, or use the <a href="https://youseetoo.github.io/uc2-flasher/v2/">page for older firmware</a>.
+                Reference: <a href="https://docs.openuc2.com/dev/sw/interface/reference/serial-protocol" target="_blank">serial protocol</a> ·
+                <a href="https://docs.openuc2.com/dev/sw/interface/reference/serial-commands" target="_blank">serial commands</a> ·
                 <a href="https://docs.openuc2.com/dev/sw/interface/reference/boards-and-node-ids" target="_blank">boards &amp; node IDs</a> ·
                 <a href="https://docs.openuc2.com/dev/sw/interface/how-to/update-firmware-over-can" target="_blank">update satellites over CAN</a> ·
                 <a href="https://docs.openuc2.com/dev/sw/interface/how-to/standalone-v4-as-satellite" target="_blank">standalone v4 as satellite</a>.</p>
@@ -781,7 +787,7 @@
           <div class="input-group input-group-sm">
             <select class="form-select" id="commandExamples" style="max-width: 120px" aria-label="Examples"><option value="">examples</option></select>
             <input type="text" class="form-control font-monospace" id="customCommand" placeholder='{"task":"/state_get"}' aria-label="JSON command" />
-            <button class="btn btn-primary" id="sendCommandBtn" data-needs-conn><i class="bi bi-send"></i></button>
+            <button class="btn btn-primary" id="sendCommandBtn" data-needs-port><i class="bi bi-send"></i></button>
           </div>
         </div>
       </div></div>

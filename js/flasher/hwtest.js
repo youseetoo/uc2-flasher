@@ -1,7 +1,7 @@
 // js/flasher/hwtest.js
 // Test tab: motors, homing, lasers, LED array, TMC, system. All commands come from commands.js.
 
-import { send, onFrame } from './serial.js';
+import { send, request, onMessage, log } from './serial.js';
 import * as C from './commands.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,6 +13,12 @@ function rgb() {
 }
 
 const ALL_AXES = { ...C.AXES, ...C.AXES_EXT };
+
+// Moves by a number of steps. The board only knows absolute positions, so ask where the axis is.
+async function moveBy(stepperid, steps, options) {
+  const { steppers } = await request(C.motorGet());
+  await send(C.motorMove({ [stepperid]: C.positionOf(steppers, stepperid) + steps }, options));
+}
 
 function motorRows() {
   const tbody = $('motorRows');
@@ -42,12 +48,12 @@ function motorRows() {
     if (!b) return;
     const axis = b.dataset.axis, id = ALL_AXES[axis], dir = parseInt(b.dataset.dir || '1', 10);
     const speed = num('motorSpeed', 20000), acceleration = num('motorAccel', 0);
-    if (b.dataset.act === 'move') send(C.motorMove(id, dir * num(`steps${axis}`, 1000), { speed, acceleration }));
+    if (b.dataset.act === 'move') moveBy(id, dir * num(`steps${axis}`, 1000), { speed, acceleration }).catch((err) => log(err.message, 'error'));
     if (b.dataset.act === 'jog') send(C.motorJog(id, dir * Math.abs(num('jogSpeed', 5000))));
     if (b.dataset.act === 'stop') send(C.motorStop(id));
     if (b.dataset.act === 'home') send(C.home(id, {
       timeout: num('homeTimeout', 20000), speed: num('homeSpeed', 15000), direction: num('homeDirection', -1),
-      endstoppolarity: num('homePolarity', -1), endstoprelease: num('homeRelease', 0), hardhome: $('homeHard').checked,
+      endstoppolarity: num('homePolarity', -1), offset: num('homeOffset', 0), hardhome: $('homeHard').checked,
     }));
   });
 }
@@ -126,13 +132,13 @@ export function initHardwareTest() {
   })));
   $('tmcGet').addEventListener('click', () => send(C.tmcGet(num('tmcAxis', 1))));
 
-  // Live positions from motor pushes and /motor_get
-  onFrame((m) => {
-    const steppers = m.steppers || m.motor?.steppers;
-    if (!Array.isArray(steppers)) return;
-    for (const s of steppers) {
+  // Positions from /motor_get, from the end of a motion, from a Stop and from the gamepad
+  onMessage((m) => {
+    for (const s of m.event === 'position' ? [m] : m.steppers ?? []) {
       const axis = Object.keys(ALL_AXES).find((k) => ALL_AXES[k] === s.stepperid);
-      if (axis && s.position !== undefined) $(`pos${axis}`).textContent = `${s.position}${s.isDone === 0 || s.isRunning ? ' …' : ''}`;
+      if (!axis || s.position === undefined) continue;
+      const note = s.moving ? '…' : s.end && s.end !== 'reached' ? `(${s.end})` : '';
+      $(`pos${axis}`).textContent = `${s.position ?? '–'} ${note}`;
     }
   });
 }

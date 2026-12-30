@@ -1,8 +1,7 @@
 // js/flasher/scan.js
 // Scan tab: tile scan with a USB webcam and the XY stage, live mosaic at the stage positions.
-// Moves are relative from a position tracked here (the board's own counter is never used) and
-// wait for the board's {"qid":q,"steppers":[{"stepperid":i,"isDone":1}]} reply, as in the
-// UC2 Control Android app. With a folder picked, every scan is saved in ImSwitch's ShitScope
+// Positions are the board's own, in µm (steps × µm/step), and each move waits for the "end" of the
+// board. With a folder picked, every scan is saved in ImSwitch's ShitScope
 // layout (scan.json, tiles.json, tiles/tile_0000.jpg) plus tiles/TileConfiguration.txt for
 // Fiji's Grid/Collection stitching; both register the tiles, this page only places them.
 
@@ -43,40 +42,36 @@ export function grid(x0, y0, nx, ny, stepX, stepY, snake = true) {
 }
 
 // ── Stage ────────────────────────────────────────────────────────────────
-const pos = [0, 0];                 // µm, from the moves sent here
+const pos = [0, 0];                 // µm, as the board last said
 let queue = Promise.resolve();      // stage operations, one at a time
 
 function onStage(fn) {
   queue = queue.then(fn).catch((e) => serial.log(`Stage: ${e.message}`, 'error'));
 }
 
-// Sends one move; resolves once the board reports that stepper done for the move's qid.
-function moveAndWait(cmd, timeoutMs) {
-  const id = cmd.motor.steppers[0].stepperid;
-  return new Promise((resolve, reject) => {
-    let timer = 0;
-    const off = serial.onFrame((m) => {
-      if (m.qid !== cmd.qid) return;
-      if (m.success < 0) done(new Error(`board rejected the move: ${JSON.stringify(m)}`));
-      else if (m.steppers?.some((s) => s.stepperid === id && s.isDone === 1)) done();
-    });
-    const done = (err) => { off(); clearTimeout(timer); if (err) reject(err); else resolve(); };
-    timer = setTimeout(() => done(new Error(`stepper ${id} reported no "done" within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
-    serial.send(cmd).then((ok) => ok || done(new Error('not connected')), done);
-  });
+function umPerStep() {
+  const um = [num('scanUmX'), num('scanUmY')];
+  if (!um[0] || !um[1]) throw new Error('µm/step must not be 0');
+  return um;
 }
 
+// steppers: from /motor_get or the end of a move
+function follow(steppers, um) {
+  STEPPERS.forEach((id, i) => { pos[i] = C.positionOf(steppers, id) * um[i]; });
+  $('scanPos').textContent = `X ${pos[0].toFixed(1)} µm · Y ${pos[1].toFixed(1)} µm`;
+}
+
+// The stage may have been moved by the Test tab or the gamepad since.
+const readPosition = async () => follow((await serial.request(C.motorGet())).steppers, umPerStep());
+
 async function moveTo(x, y) {
-  const um = [num('scanUmX'), num('scanUmY')], speed = Math.max(1, num('scanSpeed', 15000));
-  if (!um[0] || !um[1]) throw new Error('µm/step must not be 0');
-  for (const [i, target] of [x, y].entries()) {
-    const steps = Math.round((target - pos[i]) / um[i]);
-    if (!steps) continue;   // an axis that does not move sends no isDone
-    await moveAndWait(C.motorMove(STEPPERS[i], steps, { speed, acceleration: num('scanAccel', 0) }),
-      5000 + (1000 * Math.abs(steps)) / speed);
-    pos[i] += steps * um[i];
-    $('scanPos').textContent = `X ${pos[0].toFixed(1)} µm · Y ${pos[1].toFixed(1)} µm`;
-  }
+  const um = umPerStep();
+  const end = await serial.request(C.motorMove(
+    { [STEPPERS[0]]: Math.round(x / um[0]), [STEPPERS[1]]: Math.round(y / um[1]) },
+    { speed: Math.max(1, num('scanSpeed', 15000)), acceleration: num('scanAccel', 0) },
+  ), { end: true });
+  follow(end.steppers, um);
+  if (end.end !== 'reached') throw new Error(`the move ended with "${end.end}"`);
 }
 
 // ── Camera ───────────────────────────────────────────────────────────────
@@ -173,7 +168,7 @@ async function saveIndex(dir, meta, records) {
 function setScanning(on) {
   scanning = on;
   document.querySelectorAll('#scan-pane fieldset').forEach((f) => { f.disabled = on; });
-  $('scanStart').disabled = on || !serial.isConnected();
+  $('scanStart').disabled = on || !serial.isReady();
   $('scanStop').disabled = !on;
 }
 
@@ -185,6 +180,7 @@ async function scan() {
   if (track?.readyState !== 'live') throw new Error('Start the camera first');
   if (!serial.isConnected()) throw new Error('Connect the board first (console below)');
   await queue;   // a jog still on its way
+  await readPosition();
 
   const p = plan(), o = orientation(), start = [...pos], n = p.tiles.length;
   if (!(p.px > 0)) throw new Error('Set the pixel size first');
@@ -280,7 +276,10 @@ export function initScan() {
 
   document.querySelectorAll('[data-scan-jog]').forEach((b) => b.addEventListener('click', () => {
     const d = (b.dataset.scanJog[1] === '+' ? 1 : -1) * num('scanJogStep', 500);
-    onStage(() => (b.dataset.scanJog[0] === 'X' ? moveTo(pos[0] + d, pos[1]) : moveTo(pos[0], pos[1] + d)));
+    onStage(async () => {
+      await readPosition();
+      await (b.dataset.scanJog[0] === 'X' ? moveTo(pos[0] + d, pos[1]) : moveTo(pos[0], pos[1] + d));
+    });
   }));
 
   $('scanFolderBtn').addEventListener('click', async () => {
