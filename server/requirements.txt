@@ -1,5 +1,5 @@
-# Serial protocol 3. Once UC2-REST 0.3.0 is on PyPI: uc2-rest>=0.3.0
-uc2-rest @ https://github.com/openUC2/UC2-REST/archive/e60049137c3867cf35c0b294c1093d79815d3559.zip
+# Serial protocol 3
+uc2-rest>=0.3.0
 esptool
 pyserial>=3.4
 requests>=2.25
